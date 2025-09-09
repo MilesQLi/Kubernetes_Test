@@ -1,0 +1,136 @@
+multipass launch  --name k3s-srv --cpus 2 --mem 4G --disk 30G
+multipass launch --name k3s-w1  --cpus 4 --mem 4G --disk 25G
+multipass launch --name k3s-w2  --cpus 4 --mem 4G --disk 25G
+
+multipass exec k3s-srv -- bash -lc "curl -sfL https://get.k3s.io | sh -s - server"
+
+multipass info k3s-srv
+multipass exec k3s-srv -- sudo cat /var/lib/rancher/k3s/server/node-token
+
+
+multipass exec k3s-w1 -- bash -lc "curl -sfL https://get.k3s.io | K3S_URL=https://172.21.228.154:6443 K3S_TOKEN=K10911b3c923e2622ae0431cdee9dd7d10069f282e2e6ee906133a543bd2ae63b9b::server:66a02bccd8f1887604463a0a9246f2ae sh -"
+multipass exec k3s-w2 -- bash -lc "curl -sfL https://get.k3s.io | K3S_URL=https://172.21.228.154:6443 K3S_TOKEN=K10911b3c923e2622ae0431cdee9dd7d10069f282e2e6ee906133a543bd2ae63b9b::server:66a02bccd8f1887604463a0a9246f2ae sh -"
+
+
+multipass exec k3s-srv -- sudo kubectl get nodes -o wide
+
+multipass transfer -r .\multi_pods k3s-srv:~/gpt2-k8s
+
+multipass exec k3s-srv -- bash -lc "sudo apt-get update && sudo apt-get install -y docker.io"
+multipass exec k3s-srv -- bash -lc "cd ~/gpt2-k8s/backend  && sudo docker build -t gpt2-api:0.2.0 ."
+multipass exec k3s-srv -- bash -lc "cd ~/gpt2-k8s/frontend && sudo docker build -t gpt2-web:0.2.0 ."
+
+multipass exec k3s-srv -- bash -lc "mkdir -p ~/images && sudo docker save gpt2-api:0.2.0 -o ~/images/gpt2-api-0.2.0.tar && sudo docker save gpt2-web:0.2.0 -o ~/images/gpt2-web-0.2.0.tar && sudo chown ubuntu:ubuntu ~/images/*.tar"
+
+
+docker build -t gpt2-api:0.2.0 ./backend
+
+docker save gpt2-api:0.2.0 -o gpt2-api-0.2.0.tar
+docker save gpt2-web:0.2.0 -o gpt2-web-0.2.0.tar
+
+# Control-plane
+multipass transfer .\gpt2-api-0.2.0.tar k3s-srv:/home/ubuntu/
+multipass transfer .\gpt2-web-0.2.0.tar k3s-srv:/home/ubuntu/
+
+# Worker 1
+multipass transfer .\gpt2-api-0.2.0.tar k3s-w1:/home/ubuntu/
+multipass transfer .\gpt2-web-0.2.0.tar k3s-w1:/home/ubuntu/
+
+# Worker 2
+multipass transfer .\gpt2-api-0.2.0.tar k3s-w2:/home/ubuntu/
+multipass transfer .\gpt2-web-0.2.0.tar k3s-w2:/home/ubuntu/
+
+
+# Control-plane
+multipass exec k3s-srv -- sudo k3s ctr images import /home/ubuntu/gpt2-api-0.2.0.tar
+multipass exec k3s-srv -- sudo k3s ctr images import /home/ubuntu/gpt2-web-0.2.0.tar
+
+# Worker 1
+multipass exec k3s-w1 -- sudo k3s ctr images import /home/ubuntu/gpt2-api-0.2.0.tar
+multipass exec k3s-w1 -- sudo k3s ctr images import /home/ubuntu/gpt2-web-0.2.0.tar
+
+# Worker 2
+multipass exec k3s-w2 -- sudo k3s ctr images import /home/ubuntu/gpt2-api-0.2.0.tar
+multipass exec k3s-w2 -- sudo k3s ctr images import /home/ubuntu/gpt2-web-0.2.0.tar
+
+
+multipass exec k3s-srv -- sudo kubectl apply -f /home/ubuntu/gpt2-k8s/k8s-k3s.yaml
+multipass exec k3s-srv -- sudo kubectl get pods -o wide -w
+
+multipass exec k3s-srv -- sudo kubectl get svc -n kube-system traefik -o wide
+
+
+To Stop:
+
+Great question 👍 — there are **two layers** you can stop:
+
+---
+
+## 🛑 1. Stop/Start **k3s services** inside the VMs
+
+On the control-plane (`k3s-srv`):
+
+```powershell
+multipass exec k3s-srv -- sudo systemctl stop k3s
+# To start it again:
+multipass exec k3s-srv -- sudo systemctl start k3s
+```
+
+On each worker (`k3s-w1`, `k3s-w2`):
+
+```powershell
+multipass exec k3s-w1 -- sudo systemctl stop k3s-agent
+multipass exec k3s-w2 -- sudo systemctl stop k3s-agent
+
+# Start again:
+multipass exec k3s-w1 -- sudo systemctl start k3s-agent
+multipass exec k3s-w2 -- sudo systemctl start k3s-agent
+```
+
+👉 This shuts down Kubernetes but keeps the VMs running.
+
+---
+
+## 🛑 2. Stop/Start the **Multipass VMs** themselves
+
+If you want to pause all the VMs:
+
+```powershell
+multipass stop k3s-srv k3s-w1 k3s-w2
+```
+
+To bring them back up:
+
+```powershell
+multipass start k3s-srv k3s-w1 k3s-w2
+```
+
+👉 This is like suspending/resuming the VMs. When restarted, systemd will automatically start `k3s` and `k3s-agent` again unless you disabled them.
+
+---
+
+## 🔄 3. Check status
+
+```powershell
+multipass list
+```
+
+This shows which VMs are `Running` or `Stopped`.
+
+---
+
+✅ For day-to-day, the simplest way to **temporarily pause everything** is:
+
+```powershell
+multipass stop k3s-srv k3s-w1 k3s-w2
+```
+
+…and later:
+
+```powershell
+multipass start k3s-srv k3s-w1 k3s-w2
+```
+
+---
+
+Do you want me to also show you how to **disable auto-start of k3s/k3s-agent** on boot, so when you restart the VMs they won’t immediately start the cluster?

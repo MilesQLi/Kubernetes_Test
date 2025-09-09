@@ -1,0 +1,154 @@
+# --- Backend Deployment + Service
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpt2-api
+  labels: { app: gpt2-api }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: gpt2-api }
+  template:
+    metadata:
+      labels: { app: gpt2-api }
+    spec:
+      containers:
+        - name: gpt2-api
+          image: gpt2-api:0.2.0   # build & load into Minikube
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          env:
+            - { name: MODEL_NAME, value: "gpt2" }
+            - { name: MAX_NEW_TOKENS, value: "60" }
+            - { name: TEMPERATURE, value: "0.9" }
+            - { name: TOP_P, value: "0.95" }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpt2-api
+  labels: { app: gpt2-api }
+spec:
+  type: ClusterIP
+  selector:
+    app: gpt2-api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+
+# --- Frontend Deployment + Service
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpt2-web
+  labels: { app: gpt2-web }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: gpt2-web }
+  template:
+    metadata:
+      labels: { app: gpt2-web }
+    spec:
+      containers:
+        - name: gpt2-web
+          image: gpt2-web:0.2.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80
+          readinessProbe:
+            httpGet: { path: /, port: 80 }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /, port: 80 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpt2-web
+  labels: { app: gpt2-web }
+spec:
+  type: ClusterIP
+  selector:
+    app: gpt2-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+
+# --- Ingress (NGINX)
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gpt2
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: gpt2-api
+                port:
+                  number: 8000
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gpt2-web
+                port:
+                  number: 80
+
+# --- Horizontal Pod Autoscaler for the API
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gpt2-api-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: gpt2-api
+  minReplicas: 1
+  maxReplicas: 3
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
